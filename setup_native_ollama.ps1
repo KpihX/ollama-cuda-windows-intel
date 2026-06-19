@@ -1,5 +1,5 @@
 # Configure native Ollama (tray, :11434) for NVIDIA CUDA on hybrid laptops.
-# Usage: powershell -ExecutionPolicy Bypass -File "$env:USERPROFILE\Labs\ollama-cuda\setup_native_ollama.ps1"
+# Usage: powershell -ExecutionPolicy Bypass -File "$env:USERPROFILE\Labs\ollama-cuda-windows-intel\setup_native_ollama.ps1"
 
 $ErrorActionPreference = "Stop"
 $LabRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
