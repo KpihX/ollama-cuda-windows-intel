@@ -1,25 +1,25 @@
-# ollama-cuda
+# ollama-cuda-windows-intel
 
-Native Ollama (`:11434`) CUDA tuning and vision smoke benchmarks for hybrid Intel + NVIDIA laptops.
+Native Ollama (`:11434`) CUDA tuning and vision benchmarks for **hybrid Intel iGPU + NVIDIA dGPU** laptops on Windows.
+
+Reference machine: RTX 5070 Ti laptop, Ollama **0.30.10**, `OLLAMA_LLM_LIBRARY=cuda_v13`.
 
 Check runtime: `ollama --version` (reference logs: **0.30.10**).
 
 ## Layout
 
 ```
-ollama-cuda/
+ollama-cuda-windows-intel/
 ├── setup_native_ollama.ps1   # User env + tray restart + CUDA probe + bench
-├── bench_vision.py           # describe images + timings → JSONL
-├── probe_tokens.py           # one-image token counts → JSONL
-├── download_assets.py        # fetch 2 public bench images
-├── assets/                   # small fixed fixtures (committed)
-└── logs/                     # gitignored JSONL runs
+├── bench_vision.py           # describe + timings + tokens → JSONL
+├── assets/                   # fixed bench images
+└── logs/                     # committed JSONL benchmark runs (reference results)
 ```
 
 ## CUDA setup (one shot)
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File "$env:USERPROFILE\Labs\ollama-cuda\setup_native_ollama.ps1"
+powershell -ExecutionPolicy Bypass -File setup_native_ollama.ps1
 ```
 
 Sets persistent User env:
@@ -31,55 +31,47 @@ Sets persistent User env:
 
 Restarts **`ollama app.exe`** (tray), not `ollama.exe` (TUI menu on 0.30.x).
 
-## Assets
+## Assets (committed)
 
-```powershell
-python "$env:USERPROFILE\Labs\ollama-cuda\download_assets.py"
-```
-
-Downloads into `assets/`:
-
-| File | Source |
-|------|--------|
-| `portrait_dog.jpg` | [picsum #237](https://picsum.photos/id/237/800/600) |
-| `landscape_hills.jpg` | [picsum #28](https://picsum.photos/id/28/800/600) |
+| File | Content |
+|------|---------|
+| `assets/portrait_dog.jpg` | portrait fixture |
+| `assets/landscape_hills.jpg` | landscape fixture |
 
 ## Vision bench (generic describe)
 
-Task: *"Describe this image in one short sentence."* — no labels, no JSON schema.
+Task: *"Describe this image in one short sentence."*
 
 ```powershell
-$py = python   # or Culling .venv python — stdlib only, no extra deps
-
-# Default model (qwen2.5vl:7b)
-& $py "$env:USERPROFILE\Labs\ollama-cuda\bench_vision.py"
-
-$env:OLLAMA_BENCH_MODEL = "ministral-3:8b"
-& $py "$env:USERPROFILE\Labs\ollama-cuda\bench_vision.py"
-
-$env:OLLAMA_BENCH_ALL = "1"
-& $py "$env:USERPROFILE\Labs\ollama-cuda\bench_vision.py"
+python bench_vision.py                                                    # all BENCH_MODELS
+$env:OLLAMA_BENCH_MODEL = "qwen2.5vl:7b"; python bench_vision.py          # one model only
+$env:OLLAMA_BENCH_MODEL = "qwen2.5vl:7b,ministral-3:8b"; python bench_vision.py  # subset
 ```
 
 | Env var | Effect |
 |---------|--------|
-| `OLLAMA_BENCH_MODEL` | Override default model (`a,b,c` allowed) |
-| `OLLAMA_BENCH_ALL` | `1` → all entries in `BENCH_MODELS` |
+| `OLLAMA_BENCH_MODEL` | Run only these models (`a,b,c`) — if unset, **all** `BENCH_MODELS` |
 | `OLLAMA_BENCH_URL` | API base (default `http://127.0.0.1:11434`) |
 | `OLLAMA_BENCH_ASSETS` | Image folder (default `./assets`) |
 | `OLLAMA_BENCH_LOG` | JSONL output path |
 | `OLLAMA_BENCH_LOG_DIR` | Auto-named JSONL directory |
 
-### Models in script
+### Models (`BENCH_MODELS` only)
+
+One tuple — **all entries run by default**. Set `OLLAMA_BENCH_MODEL` to bench a subset or a single model.
 
 ```python
-DEFAULT_MODEL = "qwen2.5vl:7b"
-# DEFAULT_MODEL = "ministral-3:8b"
-# DEFAULT_MODEL = "gemma3:12b"
-# DEFAULT_MODEL = "llama3.2-vision:11b"  # disabled: mllama not on Ollama 0.30.x
+BENCH_MODELS = (
+    "qwen2.5vl:7b",
+    "ministral-3:8b",
+    "gemma3:12b",
+    # "llama3.2-vision:11b",  # mllama not on Ollama 0.30.x
+)
 ```
 
-`llama3.2-vision` is **commented out**: Ollama 0.30.x returns `unknown model architecture: mllama`. Supported again on older 0.24.x or a future 0.30 release — see [v0.30.0 notes](https://github.com/ollama/ollama/releases/tag/v0.30.0).
+### `NUM_PREDICT`
+
+Ollama option **`num_predict`** = maximum tokens the model may **generate** in the reply (not prompt size). For a one-sentence description, ~30–50 tokens is enough; `128` is a safe cap so the bench does not waste time on long rambling output. Passed as `"options": {"num_predict": NUM_PREDICT}` in the API payload.
 
 ### JSONL logs
 
@@ -87,10 +79,10 @@ DEFAULT_MODEL = "qwen2.5vl:7b"
 
 | record | fields |
 |--------|--------|
-| `meta` | `ollama_version`, models, images, prompt |
-| `warmup` | first image, includes `load_s` |
-| `image` | per image: `wall_s`, `process_s`, `description` |
-| `summary` | `mean_wall_s`, `mean_process_s` |
+| `meta` | `ollama_version`, models, images, prompt, `num_predict` |
+| `warmup` | first image only (cold load) — **excluded** from `summary` means |
+| `image` | remaining images: `wall_s`, `process_s`, tokens, `description` |
+| `summary` | means for wall, process, **prompt_tokens**, **eval_tokens** |
 | `run_complete` | rollup + `ps_after` |
 
 ### Timing
@@ -101,20 +93,14 @@ DEFAULT_MODEL = "qwen2.5vl:7b"
 | **load** | model load into VRAM |
 | **process** | `prompt_s + eval_s` (vision + text gen) |
 
-## Token probe
-
-```powershell
-python "$env:USERPROFILE\Labs\ollama-cuda\probe_tokens.py"
-```
-
-→ `logs/probe-tokens-YYYYMMDD-HHMMSS.jsonl`
+`llama3.2-vision` is commented out: Ollama 0.30.x → `unknown model architecture: mllama`. See [v0.30.0 notes](https://github.com/ollama/ollama/releases/tag/v0.30.0).
 
 ## TUI vs tray
 
 | Binary | Role |
 |--------|------|
-| `ollama app.exe` | Tray + API `:11434` — use this |
-| `ollama.exe` (no args) | Interactive launcher menu — not the server |
+| `ollama app.exe` | Tray + API `:11434` |
+| `ollama.exe` (no args) | Interactive launcher — not the server |
 
 ## Manual CUDA check
 

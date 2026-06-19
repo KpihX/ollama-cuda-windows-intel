@@ -4,12 +4,10 @@
 $ErrorActionPreference = "Stop"
 $LabRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
 $LogDir = Join-Path $LabRoot "logs"
-$AssetsDir = Join-Path $LabRoot "assets"
 $OllamaDir = Join-Path $env:LOCALAPPDATA "Programs\Ollama"
 $OllamaTray = Join-Path $OllamaDir "ollama app.exe"
 $ServerLog = Join-Path $env:LOCALAPPDATA "Ollama\server.log"
 $BenchScript = Join-Path $LabRoot "bench_vision.py"
-$DownloadScript = Join-Path $LabRoot "download_assets.py"
 
 New-Item -ItemType Directory -Force -Path $LogDir | Out-Null
 
@@ -24,13 +22,13 @@ function Set-OllamaUserEnv {
     Write-Host "  User env: $Name=$Value"
 }
 
-Write-Step "1/5 Set User environment (native Ollama :11434)"
+Write-Step "1/4 Set User environment (native Ollama :11434)"
 Set-OllamaUserEnv "OLLAMA_LLM_LIBRARY" "cuda_v13"
 Set-OllamaUserEnv "OLLAMA_VULKAN" "0"
 Set-OllamaUserEnv "OLLAMA_FLASH_ATTENTION" "1"
 Set-OllamaUserEnv "OLLAMA_CONTEXT_LENGTH" "8192"
 
-Write-Step "2/5 Restart Ollama tray so env vars apply"
+Write-Step "2/4 Restart Ollama tray so env vars apply"
 if (-not (Test-Path $OllamaTray)) {
     throw "Ollama tray not found: $OllamaTray"
 }
@@ -52,7 +50,7 @@ if (-not $ready) {
     throw "Ollama did not become ready on :11434 within 90s."
 }
 
-Write-Step "3/5 Probe backend (CUDA0 in server log)"
+Write-Step "3/4 Probe backend (CUDA0 in server log)"
 Start-Sleep -Seconds 4
 if (Test-Path $ServerLog) {
     $cudaLine = (Get-Content $ServerLog -Tail 80) | Where-Object { $_ -match "library=CUDA.*CUDA0" } | Select-Object -Last 1
@@ -63,15 +61,7 @@ if (Test-Path $ServerLog) {
     }
 }
 
-Write-Step "4/5 Ensure bench assets"
-$assetCount = (Get-ChildItem -Path $AssetsDir -Include *.jpg, *.png -File -ErrorAction SilentlyContinue).Count
-if ($assetCount -lt 1) {
-    python $DownloadScript
-} else {
-    Write-Host "  assets/ OK ($assetCount images)"
-}
-
-Write-Step "5/5 Vision bench (describe images)"
+Write-Step "4/4 Vision bench (describe images in assets/)"
 try {
     $ollamaVersion = (ollama --version 2>&1) -replace "^ollama version is ", ""
     Write-Host "  Ollama version: $ollamaVersion"

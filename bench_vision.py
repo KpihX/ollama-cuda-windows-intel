@@ -18,44 +18,38 @@ LOG_DIR = Path(os.environ.get("OLLAMA_BENCH_LOG_DIR", SCRIPT_DIR / "logs"))
 ASSETS_DIR = Path(os.environ.get("OLLAMA_BENCH_ASSETS", SCRIPT_DIR / "assets"))
 
 BASE_URL = os.environ.get("OLLAMA_BENCH_URL", "http://127.0.0.1:11434")
-# Local vision models (edit list as needed):
-# ministral-3:8b
+# Local vision models — all are run by default; override with OLLAMA_BENCH_MODEL
 # qwen2.5vl:7b
+# ministral-3:8b
 # gemma3:12b
 # llama3.2-vision:11b  # disabled: mllama not supported on Ollama 0.30.x (see README)
-DEFAULT_MODEL = "qwen2.5vl:7b"
-# DEFAULT_MODEL = "ministral-3:8b"
-# DEFAULT_MODEL = "gemma3:12b"
-# DEFAULT_MODEL = "llama3.2-vision:11b"  # disabled: mllama not supported on Ollama 0.30.x
-
 BENCH_MODELS = (
-    "ministral-3:8b",
     "qwen2.5vl:7b",
+    "ministral-3:8b",
     "gemma3:12b",
-    # "llama3.2-vision:11b",  # disabled: mllama not supported on Ollama 0.30.x
+    # "llama3.2-vision:11b",
 )
 
 PROMPT = (
     "Describe this image in one short factual sentence (max 25 words). Plain text only, no markdown."
 )
+# Max tokens generated per reply (Ollama option num_predict). Caps eval time; ~25 words needs far less than 128.
 NUM_PREDICT = 128
 
 
 def list_images() -> list[Path]:
     paths = sorted(ASSETS_DIR.glob("*.jpg")) + sorted(ASSETS_DIR.glob("*.png"))
     if not paths:
-        msg = f"No images in {ASSETS_DIR} — run: python download_assets.py"
+        msg = f"No images in {ASSETS_DIR}"
         raise FileNotFoundError(msg)
     return paths
 
 
 def resolve_models() -> list[str]:
-    if os.environ.get("OLLAMA_BENCH_ALL", "").strip().lower() in {"1", "true", "yes"}:
-        return list(BENCH_MODELS)
     override = os.environ.get("OLLAMA_BENCH_MODEL", "").strip()
     if override:
         return [part.strip() for part in override.split(",") if part.strip()]
-    return [DEFAULT_MODEL]
+    return list(BENCH_MODELS)
 
 
 def default_log_path() -> Path:
@@ -131,54 +125,63 @@ def run_one(model: str, image_path: Path) -> dict:
         "ollama_total_s": round(float(body.get("total_duration", 0.0)) / 1e9, 3),
         "prompt_tokens": int(body.get("prompt_eval_count", 0)),
         "eval_tokens": int(body.get("eval_count", 0)),
+        "total_tokens": int(body.get("prompt_eval_count", 0)) + int(body.get("eval_count", 0)),
         "description": content[:500],
     }
 
 
 def bench_model(model: str, images: list[Path], *, log_path: Path) -> dict:
     print(f"\n=== {model} ===")
-    warm_path = images[0]
-    warm = run_one(model, warm_path)
-    append_jsonl(
-        log_path,
-        {"record": "warmup", "model": model, "image": warm_path.name, **warm},
-    )
-    print(
-        f"WARMUP {warm_path.name:28} wall={warm['wall_s']:6.2f}s "
-        f"load={warm['load_s']:6.2f}s process={warm['process_s']:6.2f}s"
-    )
-    print(f"         desc: {warm['description'][:80]}")
-
     results: list[dict] = []
-    for image_path in images:
+    warm: dict | None = None
+    for index, image_path in enumerate(images):
         out = run_one(model, image_path)
         row = {"image": image_path.name, **out}
-        results.append(row)
-        append_jsonl(log_path, {"record": "image", "model": model, **row})
+        is_warmup = index == 0
+        append_jsonl(
+            log_path,
+            {"record": "warmup" if is_warmup else "image", "model": model, **row},
+        )
+        tag = "WARMUP " if is_warmup else ""
         print(
-            f"{image_path.name:28} wall={out['wall_s']:6.2f}s "
-            f"load={out['load_s']:6.2f}s process={out['process_s']:6.2f}s"
+            f"{tag}{image_path.name:28} wall={out['wall_s']:6.2f}s "
+            f"load={out['load_s']:6.2f}s process={out['process_s']:6.2f}s "
+            f"tokens={out['prompt_tokens']}+{out['eval_tokens']}"
         )
         print(f"         desc: {out['description'][:80]}")
+        if is_warmup:
+            warm = row
+        else:
+            results.append(row)
 
-    walls = [row["wall_s"] for row in results]
-    processes = [row["process_s"] for row in results]
+    assert warm is not None
+
+    walls = [row["wall_s"] for row in results] if results else [warm["wall_s"]]
+    processes = [row["process_s"] for row in results] if results else [warm["process_s"]]
+    prompt_tokens = [row["prompt_tokens"] for row in results] if results else [warm["prompt_tokens"]]
+    eval_tokens = [row["eval_tokens"] for row in results] if results else [warm["eval_tokens"]]
     summary = {
         "record": "summary",
         "model": model,
         "warmup_wall_s": warm["wall_s"],
         "warmup_load_s": warm["load_s"],
         "warmup_process_s": warm["process_s"],
+        "warmup_prompt_tokens": warm["prompt_tokens"],
+        "warmup_eval_tokens": warm["eval_tokens"],
         "mean_wall_s": round(statistics.mean(walls), 2),
         "mean_process_s": round(statistics.mean(processes), 2),
+        "mean_prompt_tokens": round(statistics.mean(prompt_tokens), 1),
+        "mean_eval_tokens": round(statistics.mean(eval_tokens), 1),
         "total_wall_s": round(sum(walls), 2),
-        "image_count": len(results),
+        "image_count": len(images),
+        "timed_image_count": len(results),
     }
     append_jsonl(log_path, summary)
     print(
         f"SUMMARY {model} warmup={summary['warmup_wall_s']:.2f}s "
         f"mean_wall={summary['mean_wall_s']:.2f}s "
-        f"mean_process={summary['mean_process_s']:.2f}s"
+        f"mean_process={summary['mean_process_s']:.2f}s "
+        f"mean_tokens={summary['mean_prompt_tokens']:.0f}+{summary['mean_eval_tokens']:.0f}"
     )
     return summary
 
@@ -198,6 +201,7 @@ def main() -> int:
             "ollama_version_api": version,
             "base_url": BASE_URL,
             "models": models,
+            "bench_models": list(BENCH_MODELS),
             "assets_dir": str(ASSETS_DIR),
             "images": [path.name for path in images],
             "prompt": PROMPT,
@@ -229,7 +233,8 @@ def main() -> int:
         for row in summaries:
             print(
                 f"{row['model']:18} warm={row['warmup_wall_s']:6.2f}s "
-                f"mean={row['mean_wall_s']:5.2f}s process={row['mean_process_s']:5.2f}s"
+                f"mean={row['mean_wall_s']:5.2f}s process={row['mean_process_s']:5.2f}s "
+                f"tokens={row['mean_prompt_tokens']:.0f}+{row['mean_eval_tokens']:.0f}"
             )
 
     ps_after = api_ps() if summaries else []
